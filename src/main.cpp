@@ -6,6 +6,7 @@
 #include <GxEPD2_3C.h>
 #include <config.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <images.h>
 
 #include <JetBrainsMono_Regular18pt7b.h>
@@ -236,6 +237,24 @@ void configure_wakeup_timer(struct tm *local_time)
   Serial.println("Setup ESP32 to sleep for every " + String(TIME_TO_SLEEP) + " Seconds");
 }
 
+void sync_clock_for_tls()
+{
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  const time_t minimumValidTime = 1704067200;
+  time_t now = time(nullptr);
+
+  for (int attempt = 0; now < minimumValidTime && attempt < 40; ++attempt)
+  {
+    delay(250);
+    now = time(nullptr);
+  }
+
+  if (now >= minimumValidTime)
+    Serial.println("System time synchronized for TLS");
+  else
+    Serial.println("NTP time sync failed; TLS certificate validation may fail");
+}
+
 void setup()
 {
   pinMode(A0, INPUT); // ADC
@@ -256,6 +275,7 @@ void setup()
   JsonDocument weather_doc; // https://developers.google.com/maps/documentation/weather/current-conditions
   init_display();
   Serial.println("init_display");
+  sync_clock_for_tls();
   if (!(fetch_data(aqi_doc, AQI_URL, AQI_REQUEST) && fetch_data(weather_doc, WEATHER_URL, nullptr)))
   {
     stop_wifi();
@@ -379,31 +399,66 @@ void draw_grid(uint16_t cell, uint16_t color)
 
 bool fetch_data(JsonDocument &doc, const char *url, const char *payload)
 {
+  WiFiClientSecure secureClient;
+  secureClient.setCACert(GOOGLE_ROOT_CA);
+
   HTTPClient http;
   http.useHTTP10(true);
-  http.begin(url);
+  const char *service = payload ? "AQI" : "Weather";
+  const char *method = payload ? "POST" : "GET";
+  const char *host = payload ? "airquality.googleapis.com" : "weather.googleapis.com";
+  IPAddress resolvedIp;
+  if (WiFi.hostByName(host, resolvedIp) == 1)
+    Serial.printf("[%s] DNS %s -> %s\n", service, host, resolvedIp.toString().c_str());
+  else
+    Serial.printf("[%s] DNS lookup failed for %s\n", service, host);
+
+  Serial.printf("[%s] Starting %s request\n", service, method);
+  bool beginOk = http.begin(secureClient, url);
+  Serial.printf("[%s] HTTP client begin: %s\n", service, beginOk ? "ok" : "failed");
   int maxRetries = 3;
   for (int i = 0; i < maxRetries; i++)
   {
+    Serial.printf("[%s] Attempt %d/%d\n", service, i + 1, maxRetries);
     int responseCode = payload ? http.POST(payload) : http.GET();
+    if (responseCode < 0)
+    {
+      Serial.printf("[%s] Request failed: %d (%s)\n", service, responseCode, http.errorToString(responseCode).c_str());
+      char tlsError[128];
+      int tlsErrorCode = secureClient.lastError(tlsError, sizeof(tlsError));
+      Serial.printf("[%s] TLS/socket detail: %d (%s)\n", service, tlsErrorCode, tlsError);
+    }
+    else
+    {
+      Serial.printf("[%s] HTTP response: %d\n", service, responseCode);
+    }
+
     if (responseCode == 200)
     {
       DeserializationError error = deserializeJson(doc, http.getStream());
       if (!error)
       {
+        Serial.printf("[%s] JSON parsed successfully\n", service);
         http.end();
         return true;
       }
-      ErrorHandler::handleJsonError(doc, error, payload ? "AQI" : "Weather");
+      Serial.printf("[%s] JSON parsing failed: ", service);
+      Serial.println(error.f_str());
+      ErrorHandler::handleJsonError(doc, error, service);
     }
     else
     {
-      ErrorHandler::handleHttpError(doc, responseCode, payload ? "AQI" : "Weather");
+      if (responseCode > 0)
+      {
+        Serial.printf("[%s] API error response: %s\n", service, http.getString().c_str());
+      }
+      ErrorHandler::handleHttpError(doc, responseCode, service);
     }
     delay(1000);
   }
 
   http.end();
+  Serial.printf("[%s] Request failed after %d attempts\n", service, maxRetries);
   return false;
 }
 
@@ -445,6 +500,8 @@ uint8_t start_wifi()
   {
     wifi_signal = WiFi.RSSI(); // Get Wifi Signal strength now, because the WiFi will be turned off to save power!
     Serial.println("WiFi connected at: " + WiFi.localIP().toString());
+    Serial.println("Gateway: " + WiFi.gatewayIP().toString());
+    Serial.println("DNS server: " + WiFi.dnsIP().toString());
   }
   else
     Serial.println("WiFi connection *** FAILED ***");
@@ -538,7 +595,7 @@ tm *parse_iso_datetime(const char *iso_string)
     return NULL;
   }
 
-  // Convert to time_t (UTC) and adjust for local timezone (UTC+2)
-  time_t time = mktime(&tm) + (2 * 3600);
+  // Convert to time_t (UTC) and adjust for local timezone (UTC+1)
+  time_t time = mktime(&tm) + (1 * 3600);
   return localtime(&time);
 }
