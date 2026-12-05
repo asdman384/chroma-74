@@ -7,6 +7,13 @@ const char PROGMEM *WIFI_PASSWORD_1 = "";
 const char PROGMEM *WIFI_SSID_2 = "";
 const char PROGMEM *WIFI_PASSWORD_2 = "";
 
+// Optional static IP. It removes the DHCP exchange (approximately 0.5-1 s on each wakeup).
+// Use an address outside the DHCP range of the router. Write the values with commas.
+// #define WIFI_STATIC_IP 192, 168, 1, 50
+// #define WIFI_GATEWAY 192, 168, 1, 1
+// #define WIFI_SUBNET 255, 255, 255, 0
+// #define WIFI_DNS 192, 168, 1, 1
+
 // API endpoints and keys
 const char PROGMEM AQI_REQUEST[] = "{\"location\": {\"latitude\": ,\"longitude\": },\"extraComputations\": [\"POLLUTANT_CONCENTRATION\"]}";
 const char PROGMEM AQI_URL[] = "https://airquality.googleapis.com/v1/currentConditions:lookup?key=";

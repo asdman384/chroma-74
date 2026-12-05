@@ -42,6 +42,10 @@ public:
 // ################ VARIABLES ###########################################
 int wifi_signal;
 RTC_DATA_ATTR int bootCount = 0;
+// Last access point. The fast connect uses it to skip the channel scan.
+RTC_DATA_ATTR bool wifiApValid = false;
+RTC_DATA_ATTR int32_t wifiApChannel = 0;
+RTC_DATA_ATTR uint8_t wifiApBssid[6];
 // #######################################################################
 void init_display();
 float get_battery_voltage();
@@ -476,34 +480,65 @@ void begin_sleep()
   esp_deep_sleep_start();
 }
 
+// Wait for the WiFi connection. Return the last status.
+// stopIfNoSsid: stop when the access point is not found (fast connect only).
+static uint8_t wait_for_wifi(unsigned long timeoutMs, bool stopIfNoSsid)
+{
+  unsigned long start = millis();
+  uint8_t connectionStatus = WiFi.status();
+  while (millis() - start < timeoutMs)
+  {
+    connectionStatus = WiFi.status();
+    if (connectionStatus == WL_CONNECTED || connectionStatus == WL_CONNECT_FAILED ||
+        (stopIfNoSsid && connectionStatus == WL_NO_SSID_AVAIL))
+      break;
+    delay(20);
+  }
+  return connectionStatus;
+}
+
 uint8_t start_wifi()
 {
   Serial.print("\r\nConnecting to: ");
   Serial.println(String(WIFI_SSID_1));
-  IPAddress dns(8, 8, 8, 8); // Google DNS
-  WiFi.disconnect();
-  WiFi.mode(WIFI_STA); // switch off AP
-  WiFi.begin(WIFI_SSID_1, WIFI_PASSWORD_1);
   unsigned long start = millis();
-  uint8_t connectionStatus;
-  bool AttemptConnection = true;
-  while (AttemptConnection)
+  WiFi.persistent(false); // Do not write the credentials to flash on each boot
+  WiFi.mode(WIFI_STA);    // switch off AP
+#if defined(WIFI_STATIC_IP) && defined(WIFI_GATEWAY) && defined(WIFI_SUBNET) && defined(WIFI_DNS)
+  // Static IP: no DHCP exchange
+  if (!WiFi.config(IPAddress(WIFI_STATIC_IP), IPAddress(WIFI_GATEWAY), IPAddress(WIFI_SUBNET), IPAddress(WIFI_DNS)))
+    Serial.println("Static IP configuration failed, use DHCP");
+#endif
+
+  uint8_t connectionStatus = WL_DISCONNECTED;
+  if (wifiApValid)
   {
-    connectionStatus = WiFi.status();
-    if (millis() > start + 15000)
-    { // Wait 15-secs maximum
-      AttemptConnection = false;
-    }
-    if (connectionStatus == WL_CONNECTED || connectionStatus == WL_CONNECT_FAILED)
+    // Fast connect: use the saved channel and BSSID. No channel scan.
+    Serial.printf("Fast connect: channel %d\n", (int)wifiApChannel);
+    WiFi.begin(WIFI_SSID_1, WIFI_PASSWORD_1, wifiApChannel, wifiApBssid, true);
+    connectionStatus = wait_for_wifi(5000, true);
+    if (connectionStatus != WL_CONNECTED)
     {
-      AttemptConnection = false;
+      // The access point or its channel changed. Clear the saved data and do a full scan.
+      Serial.println("Fast connect failed, do a full scan");
+      wifiApValid = false;
+      WiFi.disconnect();
     }
-    delay(50);
   }
+  if (connectionStatus != WL_CONNECTED)
+  {
+    WiFi.begin(WIFI_SSID_1, WIFI_PASSWORD_1);
+    connectionStatus = wait_for_wifi(15000, false);
+  }
+
   if (connectionStatus == WL_CONNECTED)
   {
+    // Save the access point for the next wakeup
+    wifiApChannel = WiFi.channel();
+    memcpy(wifiApBssid, WiFi.BSSID(), sizeof(wifiApBssid));
+    wifiApValid = true;
     wifi_signal = WiFi.RSSI(); // Get Wifi Signal strength now, because the WiFi will be turned off to save power!
-    Serial.println("WiFi connected at: " + WiFi.localIP().toString());
+    Serial.printf("WiFi connected in %lu ms at: %s\n", millis() - start, WiFi.localIP().toString().c_str());
     Serial.println("Gateway: " + WiFi.gatewayIP().toString());
     Serial.println("DNS server: " + WiFi.dnsIP().toString());
   }
