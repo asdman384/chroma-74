@@ -263,6 +263,12 @@ void setup()
   Serial.println("Boot number: " + String(++bootCount));
   print_wakeup_reason();
 
+  // Set the default wake-up timer. The failure paths also use it. configure_wakeup_timer() can change it.
+  esp_sleep_enable_timer_wakeup(TIME_TO_SLEEP * uS_TO_S_FACTOR);
+
+  init_display();
+  Serial.println("init_display");
+
   if (start_wifi() != WL_CONNECTED)
   {
     display.drawInvertedBitmap(0, 0, offline, 122, 122, GxEPD_BLACK);
@@ -273,8 +279,6 @@ void setup()
 
   JsonDocument aqi_doc;     // https://developers.google.com/maps/documentation/air-quality/current-conditions
   JsonDocument weather_doc; // https://developers.google.com/maps/documentation/weather/current-conditions
-  init_display();
-  Serial.println("init_display");
   sync_clock_for_tls();
   if (!(fetch_data(aqi_doc, AQI_URL, AQI_REQUEST) && fetch_data(weather_doc, WEATHER_URL, nullptr)))
   {
