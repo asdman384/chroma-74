@@ -57,8 +57,8 @@ If WiFi fails, the device shows `ui_draw_offline()`. If the AQI or weather reque
 Terminal / HUD style, 480x800 portrait, black and white only. Dither patterns replace gray. From top to bottom:
 
 - Header bar (inverted): date and time of the data.
-- NOW: condition icon, large temperature, condition text, feels-like, 24 h high/low, dew point, 24 h change, visibility, thunderstorm probability, 24 h precipitation.
-- SENSORS: 3x2 grid with segmented gauges: humidity, cloud cover, precipitation probability, wind (with compass), pressure, UV index.
+- NOW: condition icon, large temperature, feels-like (half size), condition text (2 lines maximum), 24 h high/low, 24 h precipitation.
+- SENSORS: 2x2 grid with segmented gauges: humidity, cloud cover, precipitation probability, wind (with compass and gust).
 - NEXT 24H: temperature line with min/max markers, precipitation probability bars, night shading.
 - AIR QUALITY: Universal AQI (100 = best), category, dominant pollutant, 6 pollutants with level pips.
 - Status bar (inverted): battery, RSSI, boot count, next update time.
@@ -88,7 +88,7 @@ All y positions are constants at the top of `ui.cpp`.
 ## Constraints
 
 - **Battery life is important.** Keep the awake time and the WiFi-on time to a minimum. For each change, think about the power consumption.
-- **Partition table is `huge_app.csv`** (3 MB application, no OTA). Flash use is approximately 39% (1 238 845 of 3 145 728 bytes). Examine the flash usage after each build.
+- **Partition table is `huge_app.csv`** (3 MB application, no OTA). Flash use is approximately 39% (1 241 219 of 3 145 728 bytes). Examine the flash usage after each build.
 - **The time zone is hard-coded to UTC+1** in `parse_iso_datetime()`. There is no DST correction. This is a known limitation. The forecast hours use `displayDateTime` from the API (local time of the location).
 - **Commit only when the user tells you to.** Do not push without a user instruction.
 
@@ -100,6 +100,7 @@ All y positions are constants at the top of `ui.cpp`.
   - Converter: https://www.e-paper-display.com/imagetoepd.html
 - `src/fonts/JBM_*.h`: Adafruit GFX fonts from JetBrains Mono (SIL OFL 1.1). Include them only in `ui.cpp`.
   - `JBM_Temp`: 140 px ExtraBold, only `+ , - . / 0-9`, zero without the dot. The degree sign is a ring that `ui.cpp` draws.
+  - `JBM_Feels`: 70 px ExtraBold, same glyphs as `JBM_Temp` (half size) for the feels-like value.
   - `JBM_Bold36`, `JBM_Bold22`, `JBM_Med18`, `JBM_Reg14`: 0x20-0x7F. Glyph 0x7F is the degree sign (`DEG` in `ui.cpp`).
   - Generator: `tools/fonts/gen_font.py <ttf_dir> src/fonts` (needs `freetype-py`). The TTF files are in the JetBrains Mono release zip.
 - `src/JetBrainsMono_*.h`: old fonts. They are not used. They can be removed.

@@ -39,23 +39,17 @@ static UiData winter()
   d.isDaytime = false;
   d.temp = -0.4f;
   d.feels = -3.6f;
-  d.dewPoint = -1.2f;
   d.hasHistory = true;
   d.tMax = 2.1f;
   d.tMin = -3.0f;
-  d.tChange = -1.5f;
   d.qpf24h = 1.8f;
   d.humidity = 99;
   d.cloudCover = 99;
   d.pop = 20;
   d.popSnow = true;
-  d.thunderProb = 0;
-  d.uv = 0;
   d.windKmh = 5;
   d.gustKmh = 12;
   d.windDir = 45;
-  d.pressure = 1012;
-  d.visibilityKm = 8;
   const float t[24] = {-0.4f, -0.8f, -1.2f, -1.5f, -2.0f, -2.4f, -2.8f, -3.0f, -2.9f, -2.5f, -1.4f, -0.2f,
                        0.8f, 1.6f, 2.1f, 1.9f, 1.2f, 0.4f, -0.1f, -0.5f, -0.9f, -1.1f, -1.3f, -1.6f};
   const uint8_t pop[24] = {20, 25, 35, 45, 60, 70, 55, 40, 30, 20, 10, 5, 0, 0, 0, 5, 10, 15, 25, 30, 30, 20, 15, 10};
@@ -91,22 +85,16 @@ static UiData summer()
   d.isDaytime = true;
   d.temp = 31.6f;
   d.feels = 34.2f;
-  d.dewPoint = 18.4f;
   d.tMax = 33;
   d.tMin = 19;
-  d.tChange = 4.2f;
   d.qpf24h = 12.5f;
   d.humidity = 48;
   d.cloudCover = 62;
   d.pop = 70;
   d.popSnow = false;
-  d.thunderProb = 40;
-  d.uv = 8;
   d.windKmh = 23;
   d.gustKmh = 41;
   d.windDir = 250;
-  d.pressure = 1004;
-  d.visibilityKm = 16;
   for (int i = 0; i < 24; ++i)
   {
     d.hours[i].hour = (14 + i) % 24;

@@ -8,6 +8,7 @@
 
 #include "images.h"
 #include "fonts/JBM_Temp.h"   // digits, '+', '-', '.' only
+#include "fonts/JBM_Feels.h"  // same glyphs, half size
 #include "fonts/JBM_Bold36.h" // 0x7F = degree sign
 #include "fonts/JBM_Bold22.h"
 #include "fonts/JBM_Med18.h"
@@ -20,6 +21,7 @@ static const uint16_t INK = 0x0000;   // GxEPD_BLACK
 static const uint16_t PAPER = 0xFFFF; // GxEPD_WHITE
 
 static const GFXfont *const F_TEMP = &JBM_Temp;
+static const GFXfont *const F_FEELS = &JBM_Feels;
 static const GFXfont *const F_XL = &JBM_Bold36;
 static const GFXfont *const F_L = &JBM_Bold22;
 static const GFXfont *const F_M = &JBM_Med18;
@@ -296,7 +298,38 @@ static void draw_header(Adafruit_GFX &g, const UiData &d)
 static void stat(Adafruit_GFX &g, int x, int w, int y, const char *label, const char *value)
 {
   text(g, F_S, x, y, label);
-  text_r(g, F_M, x + w, y, value);
+  text_r(g, F_L, x + w, y, value);
+}
+
+// Split the text into a maximum of two lines that fit in maxW pixels.
+// Cut the second line when necessary.
+static void split2(const GFXfont *f, const char *s, int maxW, char *l1, char *l2, size_t sz)
+{
+  snprintf(l1, sz, "%s", s);
+  l2[0] = 0;
+  if (text_w(f, l1) <= maxW)
+    return;
+  // Find the last space where the first line fits.
+  int cut = -1;
+  for (int i = 0; l1[i]; ++i)
+  {
+    if (l1[i] != ' ')
+      continue;
+    l1[i] = 0;
+    bool ok = text_w(f, l1) <= maxW;
+    l1[i] = ' ';
+    if (!ok)
+      break;
+    cut = i;
+  }
+  if (cut < 0)
+  {
+    fit(f, l1, maxW);
+    return;
+  }
+  snprintf(l2, sz, "%s", l1 + cut + 1);
+  l1[cut] = 0;
+  fit(f, l2, maxW);
 }
 
 static void draw_now(Adafruit_GFX &g, const UiData &d)
@@ -309,72 +342,60 @@ static void draw_now(Adafruit_GFX &g, const UiData &d)
   // Large temperature, right aligned, with a ring as degree sign.
   char buf[24];
   fmt_int(buf, sizeof(buf), d.temp, false);
-  const int capTop = y0 + 30;       // top of the digits
-  const int base = capTop + 102;    // cap height of JBM_Temp is ~102 px
+  const int capTop = y0 + 30;    // top of the digits
+  const int base = capTop + 102; // cap height of JBM_Temp is ~102 px
   const int textRight = PX + PW - 44;
   text_r(g, F_TEMP, textRight, base, buf);
   ring(g, textRight + 22, capTop + 13, 13, 6);
 
-  // Condition text and "feels like".
-  const int row = y0 + 172;
-  char feels[16];
-  fmt_1(feels, sizeof(feels), d.feels, true);
-  int fx = text_r(g, F_M, PX + PW - 12, row, feels);
-  fx = text_r(g, F_S, fx - 6, row, "FEELS");
+  // "Feels like": half the size of the temperature, same right edge.
+  const int fBase = y0 + 214;
+  const int fTop = fBase - 51; // cap height of JBM_Feels is ~51 px
+  fmt_1(buf, sizeof(buf), d.feels, false);
+  int fx = text_r(g, F_FEELS, textRight, fBase, buf);
+  ring(g, textRight + 14, fTop + 7, 7, 3);
+  text(g, F_S, fx + 4, fTop - 8, "FEELS LIKE");
 
-  char desc[48];
+  // Condition text: up to two lines, bottom line on the feels-like baseline.
+  char desc[48], l1[48], l2[48];
   snprintf(desc, sizeof(desc), "%s", d.description[0] ? d.description : d.condition);
   upper(desc);
   for (char *p = desc; *p; ++p)
     if (*p == '_')
       *p = ' ';
-  fit(F_L, desc, fx - 18 - 14);
-  text(g, F_L, 18, row, desc);
+  split2(F_L, desc, fx - 18 - 12, l1, l2, sizeof(l1));
+  if (l2[0])
+  {
+    text(g, F_L, 18, fBase - 28, l1);
+    text(g, F_L, 18, fBase, l2);
+  }
+  else
+    text(g, F_L, 18, fBase, l1);
 
-  hdots(g, PX + 10, PX + PW - 10, y0 + 186);
+  hdots(g, PX + 10, PX + PW - 10, y0 + 228);
 
-  // Two rows of three key/value pairs.
-  const int cw = (PW - 24 - 2 * 16) / 3; // column width
-  const int cx[3] = {PX + 12, PX + 12 + cw + 16, PX + 12 + 2 * (cw + 16)};
-  const int r1 = y0 + 214, r2 = y0 + 246;
+  // 24 h high/low and precipitation.
+  const int cw = (PW - 24 - 24) / 2;
+  const int cx[2] = {PX + 12, PX + 12 + cw + 24};
+  const int r = y0 + 254;
   char v[24], a[12], b[12];
-
   if (d.hasHistory)
   {
-    fmt_int(a, sizeof(a), d.tMax, false); // "+33/+19°": one degree sign to fit the column
+    fmt_int(a, sizeof(a), d.tMax, true);
     fmt_int(b, sizeof(b), d.tMin, true);
     snprintf(v, sizeof(v), "%s/%s", a, b);
   }
   else
     snprintf(v, sizeof(v), "--");
-  stat(g, cx[0], cw, r1, "HI/LO", v);
-
-  fmt_1(v, sizeof(v), d.dewPoint, true);
-  stat(g, cx[1], cw, r1, "DEWPT", v);
+  stat(g, cx[0], cw, r, "HI/LO 24H", v);
 
   if (d.hasHistory)
-    fmt_1(v, sizeof(v), d.tChange, true);
+    snprintf(v, sizeof(v), "%.1f mm", d.qpf24h);
   else
     snprintf(v, sizeof(v), "--");
-  stat(g, cx[2], cw, r1, "CHG24", v);
+  stat(g, cx[1], cw, r, "PRECIP 24H", v);
 
-  snprintf(v, sizeof(v), "%.0fkm", d.visibilityKm);
-  stat(g, cx[0], cw, r2, "VISIB", v);
-
-  snprintf(v, sizeof(v), "%d%%", d.thunderProb);
-  stat(g, cx[1], cw, r2, "STORM", v);
-
-  if (d.hasHistory)
-    snprintf(v, sizeof(v), "%.1fmm", d.qpf24h);
-  else
-    snprintf(v, sizeof(v), "--");
-  stat(g, cx[2], cw, r2, "PRCP24", v);
-
-  for (int i = 1; i < 3; ++i)
-  {
-    vdots(g, cx[i] - 9, r1 - 14, r1 + 4);
-    vdots(g, cx[i] - 9, r2 - 14, r2 + 4);
-  }
+  vdots(g, cx[1] - 12, r - 18, r + 4);
 }
 
 // One cell of the metrics grid: label, large value + unit, segmented gauge.
@@ -415,18 +436,14 @@ static const char *cardinal(int deg)
   return n[((deg % 360) + 360 + 22) % 360 / 45];
 }
 
-static const char *uv_label(int uv)
-{
-  return uv <= 2 ? "LOW" : uv <= 5 ? "MOD" : uv <= 7 ? "HIGH" : uv <= 10 ? "V.HIGH" : "EXTR";
-}
-
 static void draw_metrics(Adafruit_GFX &g, const UiData &d)
 {
   const int y0 = MET_Y;
   panel(g, PX, y0, PW, MET_H, "SENSORS");
 
-  const int cw = 152;
-  const int x[3] = {10, 10 + cw + 2, 10 + 2 * (cw + 2)};
+  // 2x2 grid.
+  const int cw = 230;
+  const int x[2] = {10, 10 + cw + 2};
   const int y[2] = {y0 + 10, y0 + 80};
   char v[16], aux[16];
 
@@ -434,24 +451,22 @@ static void draw_metrics(Adafruit_GFX &g, const UiData &d)
   metric(g, x[0], y[0], cw, "HUMIDITY", nullptr, v, "%", d.humidity / 100.0f);
 
   snprintf(v, sizeof(v), "%d", d.cloudCover);
-  metric(g, x[1], y[0], cw, "CLOUDS", nullptr, v, "%", d.cloudCover / 100.0f);
+  metric(g, x[1], y[0], cw, "CLOUD COVER", nullptr, v, "%", d.cloudCover / 100.0f);
 
   snprintf(v, sizeof(v), "%d", d.pop);
-  metric(g, x[2], y[0], cw, "PRECIP", d.popSnow ? "SNOW" : "RAIN", v, "%", d.pop / 100.0f);
+  metric(g, x[0], y[1], cw, "PRECIPITATION", d.popSnow ? "SNOW" : "RAIN", v, "%", d.pop / 100.0f);
 
+  // Wind: the compass is at the right side of the cell, the gust value is at its left.
+  char label[16];
+  snprintf(label, sizeof(label), "WIND FROM %s", cardinal(d.windDir));
   snprintf(v, sizeof(v), "%.0f", d.windKmh);
-  snprintf(aux, sizeof(aux), "%s G%.0f", cardinal(d.windDir), d.gustKmh);
-  metric(g, x[0], y[1], cw, "WIND", aux, v, "km/h", d.windKmh / 50.0f);
-  compass(g, x[0] + cw - 24, y[1] + 38, 15, d.windDir);
+  metric(g, x[1], y[1], cw, label, nullptr, v, "km/h", d.windKmh / 50.0f);
+  const int ccx = x[1] + cw - 30, ccy = y[1] + 34;
+  compass(g, ccx, ccy, 17, d.windDir);
+  snprintf(aux, sizeof(aux), "G%.0f", d.gustKmh);
+  text_r(g, F_M, ccx - 24, y[1] + 48, aux);
 
-  snprintf(v, sizeof(v), "%.0f", d.pressure);
-  metric(g, x[1], y[1], cw, "PRESSURE", nullptr, v, "hPa", (d.pressure - 960.0f) / 100.0f);
-
-  snprintf(v, sizeof(v), "%d", d.uv);
-  metric(g, x[2], y[1], cw, "UV INDEX", uv_label(d.uv), v, nullptr, d.uv / 11.0f);
-
-  for (int i = 1; i < 3; ++i)
-    vdots(g, x[i] - 1, y0 + 12, y0 + MET_H - 12);
+  vdots(g, x[1] - 1, y0 + 12, y0 + MET_H - 12);
   hdots(g, PX + 10, PX + PW - 10, y0 + 76);
 }
 

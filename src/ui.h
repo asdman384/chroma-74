@@ -40,23 +40,17 @@ struct UiData
   bool isDaytime;
   float temp;
   float feels;
-  float dewPoint;
-  bool hasHistory; // tMax, tMin, tChange, qpf24h are valid
+  bool hasHistory; // tMax, tMin, qpf24h are valid
   float tMax;
   float tMin;
-  float tChange;
   float qpf24h; // mm
   int humidity;
   int cloudCover;
   int pop;
   bool popSnow;
-  int thunderProb;
-  int uv;
   float windKmh;
   float gustKmh;
   int windDir; // degrees, direction the wind comes from
-  float pressure; // hPa
-  float visibilityKm;
 
   // Hourly forecast
   UiHour hours[UI_MAX_HOURS];

@@ -66,6 +66,7 @@ if __name__ == "__main__":
     specs = [
         # file, px, name, first, last, degree
         ("JetBrainsMono-ExtraBold.ttf", 140, "JBM_Temp", 0x2B, 0x39, False, True),
+        ("JetBrainsMono-ExtraBold.ttf", 70, "JBM_Feels", 0x2B, 0x39, False, True),
         ("JetBrainsMono-Bold.ttf", 36, "JBM_Bold36", 0x20, 0x7F, True),
         ("JetBrainsMono-Bold.ttf", 22, "JBM_Bold22", 0x20, 0x7F, True),
         ("JetBrainsMono-Medium.ttf", 18, "JBM_Med18", 0x20, 0x7F, True),

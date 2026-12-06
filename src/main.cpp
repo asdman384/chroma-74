@@ -170,26 +170,20 @@ static void fill_weather(UiData &d, JsonDocument &w)
   d.isDaytime = w["isDaytime"] | true;
   d.temp = w["temperature"]["degrees"] | 0.0f;
   d.feels = w["feelsLikeTemperature"]["degrees"] | d.temp;
-  d.dewPoint = w["dewPoint"]["degrees"] | 0.0f;
 
   JsonVariantConst h = w["currentConditionsHistory"];
   d.hasHistory = !h.isNull();
   d.tMax = h["maxTemperature"]["degrees"] | d.temp;
   d.tMin = h["minTemperature"]["degrees"] | d.temp;
-  d.tChange = h["temperatureChange"]["degrees"] | 0.0f;
   d.qpf24h = h["qpf"]["quantity"] | 0.0f;
 
   d.humidity = w["relativeHumidity"] | 0;
   d.cloudCover = w["cloudCover"] | 0;
   d.pop = w["precipitation"]["probability"]["percent"] | 0;
   d.popSnow = strcmp(w["precipitation"]["probability"]["type"] | "", "SNOW") == 0;
-  d.thunderProb = w["thunderstormProbability"] | 0;
-  d.uv = w["uvIndex"] | 0;
   d.windKmh = w["wind"]["speed"]["value"] | 0.0f;
   d.gustKmh = w["wind"]["gust"]["value"] | d.windKmh;
   d.windDir = w["wind"]["direction"]["degrees"] | 0;
-  d.pressure = w["airPressure"]["meanSeaLevelMillibars"] | 0.0f;
-  d.visibilityKm = w["visibility"]["distance"] | 0.0f;
 }
 
 static void fill_forecast(UiData &d, JsonDocument &f)
