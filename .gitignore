@@ -4,4 +4,4 @@
 .vscode/ipch
 .vscode/launch.json
 src/config.h
-lib
+libtools/preview/out

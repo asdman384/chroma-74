@@ -7,13 +7,7 @@
 #include <config.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
-#include <images.h>
-
-#include <JetBrainsMono_Regular18pt7b.h>
-#include <JetBrainsMono_Bold30pt7b.h>
-#include <JetBrainsMono_Regular8pt7b.h>
-#include <JetBrainsMonoNL_Regular7pt7b.h>
-#include <JetBrainsMono_Bold18pt7b.h>
+#include "ui.h"
 
 static const uint8_t EPD_BUSY = D6; // to EPD BUSY
 static const uint8_t EPD_RST = D5;  // to EPD RST
@@ -23,7 +17,52 @@ static const uint8_t EPD_SCK = D2;  // to EPD CLK
 static const uint8_t EPD_MOSI = D1; // to EPD DIN (SDI)
 // static const uint8_t EPD_MISO = D10; // not used
 
-GxEPD2_3C<GxEPD2_750c_Z08, GxEPD2_750c_Z08::HEIGHT> display(GxEPD2_750c_Z08(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
+// The full 3-color OTP waveform of this panel takes approximately 40 s.
+// The last part of the waveform makes the black areas gray.
+// The firmware does not use red. Thus it removes the drive voltages at 20 s:
+// the busy wait stops at the timeout ("Busy Timeout!" in the log is correct),
+// then begin_sleep() sends power off (0x02) while the refresh is not complete.
+// The controller continues the waveform to the end (BUSY LOW for approximately
+// 20 s more), but without drive voltages. Result: sharp black text.
+// Do not increase this value.
+// The original firmware had the same behavior with the library default (20 s).
+static const uint32_t EPD_REFRESH_STOP_US = 20000000UL;
+
+class EPD_750c_Z08 : public GxEPD2_750c_Z08
+{
+public:
+  EPD_750c_Z08(int16_t cs, int16_t dc, int16_t rst, int16_t busy)
+      : GxEPD2_750c_Z08(cs, dc, rst, busy)
+  {
+    _busy_timeout = EPD_REFRESH_STOP_US;
+  }
+};
+
+// Deep sleep time. begin_sleep() uses it.
+static uint64_t deepSleepSeconds = TIME_TO_SLEEP;
+
+// Put the MCU in light sleep while the display is busy.
+// The busy wait takes approximately 20 s. During this time the MCU does no work.
+// Light sleep uses approximately 0.2 mA. The busy loop uses approximately 20 mA.
+// BUSY is LOW while the display is busy. A HIGH level wakes the MCU.
+// The timer wakes the MCU if BUSY does not change. Then the library examines its timeout.
+// Note: USB serial output can stop during light sleep.
+static const uint64_t EPD_LIGHT_SLEEP_MAX_US = 2000000ULL;
+
+void epd_busy_light_sleep(const void *)
+{
+  if (digitalRead(EPD_BUSY) == HIGH)
+    return;
+  Serial.flush();
+  gpio_wakeup_enable((gpio_num_t)EPD_BUSY, GPIO_INTR_HIGH_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(EPD_LIGHT_SLEEP_MAX_US);
+  esp_light_sleep_start();
+  gpio_wakeup_disable((gpio_num_t)EPD_BUSY);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+}
+
+GxEPD2_3C<EPD_750c_Z08, EPD_750c_Z08::HEIGHT> display(EPD_750c_Z08(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 
 class ErrorHandler
 {
@@ -52,190 +91,164 @@ float get_battery_voltage();
 void print_wakeup_reason();
 tm *parse_iso_datetime(const char *iso_string);
 void begin_sleep();
-void print_error(const char *text);
-bool fetch_data(JsonDocument &doc, const char *url, const char *payload);
+bool fetch_data(JsonDocument &doc, const char *service, const char *url, const char *payload,
+                JsonDocument *filter = nullptr, int maxRetries = 3);
 uint8_t start_wifi();
-void draw_grid(uint16_t cell = 10, uint16_t color = GxEPD_BLACK);
 void stop_wifi()
 {
   WiFi.disconnect();
   WiFi.mode(WIFI_OFF);
 }
 
-void draw_image_weather_condition(String condition, bool isDaytime)
+// Copy a JSON string into a fixed buffer. A missing value gives "".
+static void copy_str(char *dst, size_t size, JsonVariantConst v)
 {
-  if (condition == "CLEAR" || condition == "MOSTLY_CLEAR" || condition == "PARTLY_CLOUDY")
-  {
-    display.drawInvertedBitmap(10, 60, isDaytime ? clear : clear_n, 128, 128, GxEPD_BLACK);
-  }
-  else if (condition == "MOSTLY_CLOUDY")
-  {
-    display.drawInvertedBitmap(10, 60, isDaytime ? mostly_cloudy : mostly_cloudy_n, 128, 128, GxEPD_BLACK);
-  }
-  else if (condition == "CLOUDY")
-  {
-    display.drawInvertedBitmap(10, 60, cloudy, 128, 128, GxEPD_BLACK);
-  }
-  else if (
-      condition == "LIGHT_RAIN_SHOWERS" ||
-      condition == "CHANCE_OF_SHOWERS" ||
-      condition == "SCATTERED_SHOWERS" ||
-      condition == "LIGHT_RAIN")
-  {
-    display.drawInvertedBitmap(10, 60, light_rain_showers, 128, 128, GxEPD_BLACK);
-  }
-  else if (
-      condition == "LIGHT_TO_MODERATE_RAIN" ||
-      condition == "RAIN" ||
+  snprintf(dst, size, "%s", v.is<const char *>() ? v.as<const char *>() : "");
+}
 
-      condition == "MODERATE_TO_HEAVY_RAIN" ||
-      condition == "RAIN_PERIODICALLY_HEAVY")
-  {
-    display.drawInvertedBitmap(10, 60, moderate_rain, 50, 50, GxEPD_BLACK);
-  }
-  else if (
-      condition == "RAIN_AND_SNOW" || // TODO: add RAIN_AND_SNOW image
-      condition == "SNOW" ||
-      condition == "LIGHT_SNOW_SHOWERS" || // TODO: add LIGHT_SNOW_SHOWERS image
-      condition == "LIGHT_SNOW"            // TODO: add LIGHT_SNOW image
-  )
-  {
-    display.drawInvertedBitmap(10, 60, cloud_snow, 128, 128, GxEPD_BLACK);
-  }
-  else if (
+static void to_upper(char *s)
+{
+  for (; *s; ++s)
+    *s = toupper((unsigned char)*s);
+}
 
-      condition == "HEAVY_RAIN" ||
-      condition == "RAIN_SHOWERS" ||
-      condition == "HEAVY_RAIN_SHOWERS")
+// Pollutant level from its concentration: 0 = Good, 1 = Fair, 2 = Moderate, 3 = Poor, 4 = Very Poor.
+// The limits are in the units that the Air Quality API gives (ug/m3 for PM, ppb for gases).
+static int8_t pollutant_level(const char *code, float value)
+{
+  struct Limits
   {
-    display.drawInvertedBitmap(10, 60, heavy_rain, 50, 50, GxEPD_BLACK);
+    const char *code;
+    float l[4];
+  };
+  static const Limits table[] = {
+      {"so2", {20, 80, 250, 350}},
+      {"no2", {40, 70, 150, 200}},
+      {"pm10", {20, 50, 100, 200}},
+      {"pm25", {10, 25, 50, 75}},
+      {"o3", {60, 100, 140, 180}},
+      {"co", {4400, 9400, 12400, 15400}},
+  };
+  for (const Limits &t : table)
+  {
+    if (strcmp(code, t.code) != 0)
+      continue;
+    int8_t level = 0;
+    while (level < 4 && value >= t.l[level])
+      ++level;
+    return level;
   }
-  else if (
-      condition == "THUNDERSTORM" ||
-      condition == "THUNDERSHOWER" ||
-      condition == "LIGHT_THUNDERSTORM_RAIN" ||
-      condition == "SCATTERED_THUNDERSTORMS" ||
-      condition == "HEAVY_THUNDERSTORM")
+  return -1;
+}
+
+static const char *short_units(const char *units)
+{
+  if (strcmp(units, "MICROGRAMS_PER_CUBIC_METER") == 0)
+    return "ug/m3";
+  if (strcmp(units, "PARTS_PER_BILLION") == 0)
+    return "ppb";
+  if (strcmp(units, "PARTS_PER_MILLION") == 0)
+    return "ppm";
+  if (strcmp(units, "MILLIGRAMS_PER_CUBIC_METER") == 0)
+    return "mg/m3";
+  return units;
+}
+
+// The hourly forecast URL comes from WEATHER_URL: the same key, location and units.
+static String forecast_url()
+{
+  String url(WEATHER_URL);
+  url.replace("currentConditions:lookup", "forecast/hours:lookup");
+  url += "&hours=" + String(UI_MAX_HOURS) + "&pageSize=" + String(UI_MAX_HOURS);
+  return url;
+}
+
+static void fill_weather(UiData &d, JsonDocument &w)
+{
+  copy_str(d.condition, sizeof(d.condition), w["weatherCondition"]["type"]);
+  copy_str(d.description, sizeof(d.description), w["weatherCondition"]["description"]["text"]);
+  d.isDaytime = w["isDaytime"] | true;
+  d.temp = w["temperature"]["degrees"] | 0.0f;
+  d.feels = w["feelsLikeTemperature"]["degrees"] | d.temp;
+  d.dewPoint = w["dewPoint"]["degrees"] | 0.0f;
+
+  JsonVariantConst h = w["currentConditionsHistory"];
+  d.hasHistory = !h.isNull();
+  d.tMax = h["maxTemperature"]["degrees"] | d.temp;
+  d.tMin = h["minTemperature"]["degrees"] | d.temp;
+  d.tChange = h["temperatureChange"]["degrees"] | 0.0f;
+  d.qpf24h = h["qpf"]["quantity"] | 0.0f;
+
+  d.humidity = w["relativeHumidity"] | 0;
+  d.cloudCover = w["cloudCover"] | 0;
+  d.pop = w["precipitation"]["probability"]["percent"] | 0;
+  d.popSnow = strcmp(w["precipitation"]["probability"]["type"] | "", "SNOW") == 0;
+  d.thunderProb = w["thunderstormProbability"] | 0;
+  d.uv = w["uvIndex"] | 0;
+  d.windKmh = w["wind"]["speed"]["value"] | 0.0f;
+  d.gustKmh = w["wind"]["gust"]["value"] | d.windKmh;
+  d.windDir = w["wind"]["direction"]["degrees"] | 0;
+  d.pressure = w["airPressure"]["meanSeaLevelMillibars"] | 0.0f;
+  d.visibilityKm = w["visibility"]["distance"] | 0.0f;
+}
+
+static void fill_forecast(UiData &d, JsonDocument &f)
+{
+  d.hourCount = 0;
+  for (JsonVariantConst h : f["forecastHours"].as<JsonArrayConst>())
   {
-    display.drawInvertedBitmap(10, 60, isDaytime ? thunderstorm : thunderstorm_n, 50, 50, GxEPD_BLACK);
-  }
-  else
-  {
-    display.setCursor(10, 60);
-    display.setFont(&JetBrainsMono_Regular8pt7b);
-    display.print(condition);
+    if (d.hourCount >= UI_MAX_HOURS)
+      break;
+    UiHour &u = d.hours[d.hourCount++];
+    u.hour = h["displayDateTime"]["hours"] | 0;
+    u.temp = h["temperature"]["degrees"] | 0.0f;
+    u.pop = h["precipitation"]["probability"]["percent"] | 0;
+    u.day = h["isDaytime"] | true;
   }
 }
 
-void render_pollutant(int x, int y, JsonArray pollutants, int index)
+static void fill_aqi(UiData &d, JsonDocument &a)
 {
-  String name = pollutants[index]["displayName"].as<String>();
-  display.setCursor(x, y);
-  display.print(name + ":");
-  display.setCursor(x + 60, y);
-  int value = pollutants[index]["concentration"]["value"].as<int>();
-  display.print(value);
-  display.setCursor(x + 105, y);
+  JsonVariantConst index = a["indexes"][0];
+  d.aqi = index["aqi"] | 0;
+  copy_str(d.aqiCategory, sizeof(d.aqiCategory), index["category"]);
+  char *suffix = strstr(d.aqiCategory, " air quality");
+  if (suffix)
+    *suffix = 0;
+  to_upper(d.aqiCategory);
+  const char *dominant = index["dominantPollutant"] | "";
 
-  String units = pollutants[index]["concentration"]["units"].as<String>();
-  display.print(
-      units == "MICROGRAMS_PER_CUBIC_METER"   ? "ug/m3"
-      : units == "PARTS_PER_BILLION"          ? "ppb"
-      : units == "PARTS_PER_MILLION"          ? "ppm"
-      : units == "MILLIGRAMS_PER_CUBIC_METER" ? "mg/m3"
-                                              : units);
-
-  display.setCursor(x + 150, y);
-  String interpretation = "-";
-  if (name == "SO2")
+  // Show the pollutants in a fixed order. The API order can change.
+  static const char *const order[] = {"pm25", "pm10", "no2", "o3", "so2", "co"};
+  d.pollutantCount = 0;
+  snprintf(d.dominant, sizeof(d.dominant), "%s", dominant);
+  for (const char *code : order)
   {
-    if (value < 20)
-      interpretation = "Good";
-    else if (value < 80)
-      interpretation = "Fair";
-    else if (value < 250)
-      interpretation = "Moderate";
-    else if (value < 350)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
+    for (JsonVariantConst p : a["pollutants"].as<JsonArrayConst>())
+    {
+      if (strcmp(p["code"] | "", code) != 0)
+        continue;
+      UiPollutant &u = d.pollutants[d.pollutantCount++];
+      copy_str(u.name, sizeof(u.name), p["displayName"]);
+      float value = p["concentration"]["value"] | 0.0f;
+      u.value = (int)lroundf(value);
+      snprintf(u.units, sizeof(u.units), "%s", short_units(p["concentration"]["units"] | ""));
+      u.level = pollutant_level(code, value);
+      if (strcmp(code, dominant) == 0)
+        snprintf(d.dominant, sizeof(d.dominant), "%s", u.name);
+      break;
+    }
   }
-  else if (name == "NO2")
-  {
-    if (value < 40)
-      interpretation = "Good";
-    else if (value < 70)
-      interpretation = "Fair";
-    else if (value < 150)
-      interpretation = "Moderate";
-    else if (value < 200)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
-  }
-  else if (name == "PM10")
-  {
-    if (value < 20)
-      interpretation = "Good";
-    else if (value < 50)
-      interpretation = "Fair";
-    else if (value < 100)
-      interpretation = "Moderate";
-    else if (value < 200)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
-  }
-  else if (name == "PM2.5")
-  {
-    if (value < 10)
-      interpretation = "Good";
-    else if (value < 25)
-      interpretation = "Fair";
-    else if (value < 50)
-      interpretation = "Moderate";
-    else if (value < 75)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
-  }
-  else if (name == "O3")
-  {
-    if (value < 60)
-      interpretation = "Good";
-    else if (value < 100)
-      interpretation = "Fair";
-    else if (value < 140)
-      interpretation = "Moderate";
-    else if (value < 180)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
-  }
-  else if (name == "CO")
-  {
-    if (value < 4400)
-      interpretation = "Good";
-    else if (value < 9400)
-      interpretation = "Fair";
-    else if (value < 12400)
-      interpretation = "Moderate";
-    else if (value < 15400)
-      interpretation = "Poor";
-    else
-      interpretation = "Very Poor";
-  }
-  display.print(" [" + interpretation + "]");
 }
 
 void configure_wakeup_timer(struct tm *local_time)
 {
-  // https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/DeepSleep/TimerWakeUp/TimerWakeUp.ino
-  esp_sleep_enable_timer_wakeup(TIME_TO_SLEEP * uS_TO_S_FACTOR);
+  // begin_sleep() sets the timer. The light sleep during the refresh uses its own timer.
+  deepSleepSeconds = TIME_TO_SLEEP;
 
   if (local_time->tm_hour >= 0 && local_time->tm_hour < 4)
   {
-    esp_sleep_enable_timer_wakeup(28800 * uS_TO_S_FACTOR); // Sleep for 8 hours
+    deepSleepSeconds = 28800; // Sleep for 8 hours
   }
 
   Serial.println("Setup ESP32 to sleep for every " + String(TIME_TO_SLEEP) + " Seconds");
@@ -267,116 +280,73 @@ void setup()
   Serial.println("Boot number: " + String(++bootCount));
   print_wakeup_reason();
 
-  // Set the default wake-up timer. The failure paths also use it. configure_wakeup_timer() can change it.
-  esp_sleep_enable_timer_wakeup(TIME_TO_SLEEP * uS_TO_S_FACTOR);
+  // The default deep sleep time is TIME_TO_SLEEP (see deepSleepSeconds).
+  // The failure paths also use it. configure_wakeup_timer() can change it.
 
   init_display();
   Serial.println("init_display");
 
   if (start_wifi() != WL_CONNECTED)
   {
-    display.drawInvertedBitmap(0, 0, offline, 122, 122, GxEPD_BLACK);
+    stop_wifi();
     Serial.println("Failed to connect to WiFi.");
+    ui_draw_offline(display, get_battery_voltage(), bootCount);
     display.display(true);
     return begin_sleep();
   }
 
-  JsonDocument aqi_doc;     // https://developers.google.com/maps/documentation/air-quality/current-conditions
-  JsonDocument weather_doc; // https://developers.google.com/maps/documentation/weather/current-conditions
+  JsonDocument aqi_doc;      // https://developers.google.com/maps/documentation/air-quality/current-conditions
+  JsonDocument weather_doc;  // https://developers.google.com/maps/documentation/weather/current-conditions
+  JsonDocument forecast_doc; // https://developers.google.com/maps/documentation/weather/hourly-forecast
   sync_clock_for_tls();
-  if (!(fetch_data(aqi_doc, AQI_URL, AQI_REQUEST) && fetch_data(weather_doc, WEATHER_URL, nullptr)))
+  if (!(fetch_data(aqi_doc, "AQI", AQI_URL, AQI_REQUEST) && fetch_data(weather_doc, "Weather", WEATHER_URL, nullptr)))
   {
     stop_wifi();
-    Serial.println(aqi_doc["error"].as<String>() + "\n" + weather_doc["error"].as<String>());
-    print_error((aqi_doc["error"].as<String>() + "\n" + weather_doc["error"].as<String>()).c_str());
+    String error = String(aqi_doc["error"] | "") + "\n" + String(weather_doc["error"] | "");
+    Serial.println(error);
+    ui_draw_error(display, error.c_str(), get_battery_voltage(), bootCount);
     display.display(true);
     return begin_sleep();
   }
+
+  // Hourly forecast. Keep only the fields that the chart uses: the full response is approximately 30 KB.
+  // A failure is not fatal. Then the chart shows "FORECAST N/A". Use fewer attempts to save power.
+  JsonDocument forecast_filter;
+  JsonObject fh = forecast_filter["forecastHours"].add<JsonObject>();
+  fh["displayDateTime"]["hours"] = true;
+  fh["isDaytime"] = true;
+  fh["temperature"]["degrees"] = true;
+  fh["precipitation"]["probability"]["percent"] = true;
+  bool forecastOk = fetch_data(forecast_doc, "Forecast", forecast_url().c_str(), nullptr, &forecast_filter, 2);
 
   Serial.println("start render");
   stop_wifi();
-  float batteryVoltage = get_battery_voltage();
-  char time[14]; // Format: "Apr 30  HH:MM" (N chars + null terminator)
-  struct tm *local_time = parse_iso_datetime(weather_doc["currentTime"].as<String>().c_str());
-  strftime(time, sizeof(time), "%b %d  %H:%M", local_time);
 
-  configure_wakeup_timer(local_time);
+  static UiData ui; // static: the struct is approximately 600 bytes
+  memset(&ui, 0, sizeof(ui));
 
-  display.setTextColor(GxEPD_BLACK);
+  struct tm local_time = {};
+  struct tm *parsed = parse_iso_datetime(weather_doc["currentTime"] | "");
+  if (parsed)
+    local_time = *parsed;
+  configure_wakeup_timer(&local_time);
 
-  // Draw a 10x10 px grid as background
-  // draw_grid(10, GxEPD_BLACK);
+  strftime(ui.date, sizeof(ui.date), "%a %d %b", &local_time);
+  to_upper(ui.date);
+  strftime(ui.time, sizeof(ui.time), "%H:%M", &local_time);
+  time_t next = mktime(&local_time) + (time_t)deepSleepSeconds;
+  strftime(ui.nextUpdate, sizeof(ui.nextUpdate), "%H:%M", localtime(&next));
+  Serial.printf("Local time: %s %s\n", ui.date, ui.time);
 
-  // TIME and Battery
-  display.setFont(&JetBrainsMono_Regular18pt7b);
-  display.setCursor(10, 40);
-  Serial.println((String(time)).c_str());
-  display.print((String(time)).c_str());
-  display.setCursor(350, 40);
-  display.print(("V:" + String(batteryVoltage, 2)).c_str());
+  ui.batteryV = get_battery_voltage();
+  ui.rssi = wifi_signal;
+  ui.bootCount = bootCount;
+  fill_weather(ui, weather_doc);
+  fill_aqi(ui, aqi_doc);
+  if (forecastOk)
+    fill_forecast(ui, forecast_doc);
 
-  String condition = weather_doc["weatherCondition"]["type"].as<String>();
-  boolean isDaytime = weather_doc["isDaytime"].as<boolean>();
-  draw_image_weather_condition(condition, isDaytime);
-
-  // JetBrainsMono_Bold30pt7b
-  // temperature
-  int temp = ceil(weather_doc["temperature"]["degrees"].as<float>());
-  display.setFont(&JetBrainsMono_Bold30pt7b);
-  display.setCursor(150, 110);
-  display.print((temp > 0 ? "+" : "") + String(temp));
-
-  // JetBrainsMono_Regular18pt7b
-  // feels Like Temperature
-  display.setFont(&JetBrainsMono_Regular18pt7b);
-  display.setCursor(150, 155);
-  float feel = weather_doc["feelsLikeTemperature"]["degrees"].as<float>();
-  display.print(String(feel > 0 ? "+" : "") + String(feel, 1));
-
-  // humidity
-  int y = 75;
-  display.drawInvertedBitmap(280, y, humidity32, 32, 32, GxEPD_BLACK);
-  display.setCursor(320, y + 25);
-  display.print(weather_doc["relativeHumidity"].as<int>());
-
-  // cloud cover
-  display.drawInvertedBitmap(380, y, cloud32, 32, 32, GxEPD_BLACK);
-  display.setCursor(420, y + 25);
-  display.print(weather_doc["cloudCover"].as<int>());
-
-  // wind
-  display.drawInvertedBitmap(280, y + 45, windsock, 32, 32, GxEPD_BLACK);
-  display.setCursor(320, y + 75);
-  display.print(weather_doc["wind"]["speed"]["value"].as<int>());
-
-  // probability of precipitation
-  int precipitation = weather_doc["precipitation"]["probability"]["percent"].as<int>();
-  String type = weather_doc["precipitation"]["probability"]["type"].as<String>();
-  display.drawInvertedBitmap(380, y + 45, type == "RAIN" ? rain_prob : snow_prob, 32, 32, GxEPD_BLACK);
-  display.setCursor(420, y + 75);
-  display.print(precipitation);
-
-  // JetBrainsMono_Regular18pt7b
-  // air quality index
-  display.setFont(&JetBrainsMono_Regular18pt7b);
-  display.setCursor(10, 220);
-  display.print("Air Quality: ");
-  display.setFont(&JetBrainsMono_Bold18pt7b);
-  String aqiDisplay = aqi_doc["indexes"][0]["aqiDisplay"].as<String>();
-  display.print(aqiDisplay + "-");
-  String category = aqi_doc["indexes"][0]["category"].as<String>().substring(0, aqi_doc["indexes"][0]["category"].as<String>().indexOf(" air quality"));
-  display.print(category);
-
-  // pollutants
-  display.setFont(&JetBrainsMonoNL_Regular7pt7b);
-  y = 230;
-  render_pollutant(10, y += 20, aqi_doc["pollutants"], 3); // PM10
-  render_pollutant(250, y, aqi_doc["pollutants"], 4);      // PM2.5
-  render_pollutant(10, y += 20, aqi_doc["pollutants"], 2); // O3
-  render_pollutant(250, y, aqi_doc["pollutants"], 0);      // CO
-  render_pollutant(10, y += 20, aqi_doc["pollutants"], 5); // SO2
-  render_pollutant(250, y, aqi_doc["pollutants"], 1);      // NO2
-
+  ui_draw_dashboard(display, ui);
   display.display(true);
   begin_sleep();
 }
@@ -385,46 +355,33 @@ void loop()
 {
 }
 
-// ...existing code...
-
-// Draw a uniform grid with given cell size and color
-void draw_grid(uint16_t cell, uint16_t color)
-{
-  uint16_t w = display.width();
-  uint16_t h = display.height();
-
-  // Vertical lines
-  for (uint16_t x = 0; x <= w; x += cell)
-  {
-    display.drawFastVLine(x, 0, h, color);
-  }
-  // Horizontal lines
-  for (uint16_t y = 0; y <= h; y += cell)
-  {
-    display.drawFastHLine(0, y, w, color);
-  }
-}
-
-bool fetch_data(JsonDocument &doc, const char *url, const char *payload)
+// Send a request and parse the JSON response into doc. payload != nullptr: POST, else GET.
+// filter: optional ArduinoJson filter. It decreases the memory for large responses.
+bool fetch_data(JsonDocument &doc, const char *service, const char *url, const char *payload,
+                JsonDocument *filter, int maxRetries)
 {
   WiFiClientSecure secureClient;
   secureClient.setCACert(GOOGLE_ROOT_CA);
 
   HTTPClient http;
   http.useHTTP10(true);
-  const char *service = payload ? "AQI" : "Weather";
   const char *method = payload ? "POST" : "GET";
-  const char *host = payload ? "airquality.googleapis.com" : "weather.googleapis.com";
+
+  // The host is the part of the URL between "://" and the next "/".
+  String host(url);
+  int hostStart = host.indexOf("://");
+  hostStart = hostStart < 0 ? 0 : hostStart + 3;
+  int hostEnd = host.indexOf('/', hostStart);
+  host = host.substring(hostStart, hostEnd < 0 ? host.length() : hostEnd);
   IPAddress resolvedIp;
-  if (WiFi.hostByName(host, resolvedIp) == 1)
-    Serial.printf("[%s] DNS %s -> %s\n", service, host, resolvedIp.toString().c_str());
+  if (WiFi.hostByName(host.c_str(), resolvedIp) == 1)
+    Serial.printf("[%s] DNS %s -> %s\n", service, host.c_str(), resolvedIp.toString().c_str());
   else
-    Serial.printf("[%s] DNS lookup failed for %s\n", service, host);
+    Serial.printf("[%s] DNS lookup failed for %s\n", service, host.c_str());
 
   Serial.printf("[%s] Starting %s request\n", service, method);
   bool beginOk = http.begin(secureClient, url);
   Serial.printf("[%s] HTTP client begin: %s\n", service, beginOk ? "ok" : "failed");
-  int maxRetries = 3;
   for (int i = 0; i < maxRetries; i++)
   {
     Serial.printf("[%s] Attempt %d/%d\n", service, i + 1, maxRetries);
@@ -443,7 +400,9 @@ bool fetch_data(JsonDocument &doc, const char *url, const char *payload)
 
     if (responseCode == 200)
     {
-      DeserializationError error = deserializeJson(doc, http.getStream());
+      DeserializationError error = filter
+                                       ? deserializeJson(doc, http.getStream(), DeserializationOption::Filter(*filter))
+                                       : deserializeJson(doc, http.getStream());
       if (!error)
       {
         Serial.printf("[%s] JSON parsed successfully\n", service);
@@ -462,7 +421,8 @@ bool fetch_data(JsonDocument &doc, const char *url, const char *payload)
       }
       ErrorHandler::handleHttpError(doc, responseCode, service);
     }
-    delay(1000);
+    if (i + 1 < maxRetries)
+      delay(1000);
   }
 
   http.end();
@@ -476,6 +436,7 @@ void begin_sleep()
   display.powerOff();
   stop_wifi();
 
+  esp_sleep_enable_timer_wakeup(deepSleepSeconds * uS_TO_S_FACTOR);
   Serial.println("Entering deep sleep...");
   esp_deep_sleep_start();
 }
@@ -558,6 +519,7 @@ void init_display()
   delay(100);
 
   display.init(115200);
+  display.epd2.setBusyCallback(epd_busy_light_sleep);
   display.fillScreen(GxEPD_WHITE);
   display.setFullWindow();
   display.setRotation(3);
@@ -603,20 +565,6 @@ void print_wakeup_reason()
     Serial.printf("Wakeup was not caused by deep sleep: %d\n", wakeup_reason);
     break;
   }
-}
-
-void print_error(const char *text)
-{
-  display.setFont(&JetBrainsMono_Regular18pt7b);
-  display.setTextColor(GxEPD_BLACK);
-  int16_t tbx, tby;
-  uint16_t tbw, tbh;
-  display.getTextBounds(text, 0, 0, &tbx, &tby, &tbw, &tbh);
-  // center bounding box by transposition of origin:
-  uint16_t x = ((display.width() - tbw) / 2) - tbx;
-  uint16_t y = ((display.height() - tbh) / 2) - tby;
-  display.setCursor(x, y);
-  display.print(text);
 }
 
 // Helper function to parse ISO datetime string

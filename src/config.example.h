@@ -17,6 +17,7 @@ const char PROGMEM *WIFI_PASSWORD_2 = "";
 // API endpoints and keys
 const char PROGMEM AQI_REQUEST[] = "{\"location\": {\"latitude\": ,\"longitude\": },\"extraComputations\": [\"POLLUTANT_CONCENTRATION\"]}";
 const char PROGMEM AQI_URL[] = "https://airquality.googleapis.com/v1/currentConditions:lookup?key=";
+// The hourly forecast URL comes from WEATHER_URL (forecast/hours:lookup with the same parameters).
 const char PROGMEM WEATHER_URL[] = "https://weather.googleapis.com/v1/currentConditions:lookup?location.latitude=1&location.longitude=1&key=";
 
 const char GOOGLE_ROOT_CA[] PROGMEM = R"EOF(
