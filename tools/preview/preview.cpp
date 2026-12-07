@@ -1,5 +1,5 @@
 // Host preview: render the screen layout (src/ui.cpp) to PGM images.
-// Build and run with tools/preview/preview.sh.
+// Build and run with: python tools/preview/preview.py
 #include <stdio.h>
 #include <string.h>
 #include "Adafruit_GFX.h"

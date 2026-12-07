@@ -5,3 +5,5 @@
 .vscode/launch.json
 src/config.h
 libtools/preview/out
+
+tools/icons/out

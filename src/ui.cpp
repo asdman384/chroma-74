@@ -7,12 +7,13 @@
 #include <ctype.h>
 
 #include "images.h"
-#include "fonts/JBM_Temp.h"   // digits, '+', '-', '.' only
-#include "fonts/JBM_Feels.h"  // same glyphs, half size
-#include "fonts/JBM_Bold36.h" // 0x7F = degree sign
-#include "fonts/JBM_Bold22.h"
-#include "fonts/JBM_Med18.h"
-#include "fonts/JBM_Reg14.h"
+#include "weather_icons.h" // 128x128, made by tools/icons/gen_icons.py
+#include "fonts/UM_Temp.h"   // digits, '+', '-', '.' only
+#include "fonts/UM_Feels.h"  // same glyphs, half size
+#include "fonts/UM_Bold42.h" // 0x7F = degree sign
+#include "fonts/UM_Bold26.h"
+#include "fonts/UM_Reg21.h"
+#include "fonts/UM_Reg16.h"
 
 #define DEG "\x7F"
 
@@ -20,12 +21,12 @@ static const float UI_PI = 3.14159265f;
 static const uint16_t INK = 0x0000;   // GxEPD_BLACK
 static const uint16_t PAPER = 0xFFFF; // GxEPD_WHITE
 
-static const GFXfont *const F_TEMP = &JBM_Temp;
-static const GFXfont *const F_FEELS = &JBM_Feels;
-static const GFXfont *const F_XL = &JBM_Bold36;
-static const GFXfont *const F_L = &JBM_Bold22;
-static const GFXfont *const F_M = &JBM_Med18;
-static const GFXfont *const F_S = &JBM_Reg14;
+static const GFXfont *const F_TEMP = &UM_Temp;
+static const GFXfont *const F_FEELS = &UM_Feels;
+static const GFXfont *const F_XL = &UM_Bold42;
+static const GFXfont *const F_L = &UM_Bold26;
+static const GFXfont *const F_M = &UM_Reg21;
+static const GFXfont *const F_S = &UM_Reg16;
 
 static const int W = 480;
 static const int H = 800;
@@ -52,6 +53,12 @@ static int text_w(const GFXfont *f, const char *s)
     w += f->glyph[c - f->first].xAdvance;
   }
   return w;
+}
+
+// Height of the digit '0' above the baseline.
+static int cap_h(const GFXfont *f)
+{
+  return -f->glyph['0' - f->first].yOffset;
 }
 
 static int text(Adafruit_GFX &g, const GFXfont *f, int x, int y, const char *s, uint16_t c = INK)
@@ -258,24 +265,48 @@ static void draw_condition_icon(Adafruit_GFX &g, int x, int y, const char *c, bo
 {
   auto is = [c](const char *s)
   { return strcmp(c, s) == 0; };
+  auto has = [c](const char *s)
+  { return strstr(c, s) != nullptr; };
 
-  if (is("CLEAR") || is("MOSTLY_CLEAR") || is("PARTLY_CLOUDY"))
-    bitmap_inv(g, x, y, day ? clear : clear_n, 128, 128);
+  // Google Weather API condition types. The order is important: "THUNDER" before "RAIN",
+  // "RAIN_AND_SNOW" before "SNOW" and "RAIN", "HEAVY" before the plain types.
+  const uint8_t *icon = nullptr;
+  if (is("CLEAR") || is("MOSTLY_CLEAR"))
+    icon = day ? wx_clear : wx_clear_n;
+  else if (is("PARTLY_CLOUDY"))
+    icon = day ? wx_partly_cloudy : wx_partly_cloudy_n;
   else if (is("MOSTLY_CLOUDY"))
-    bitmap_inv(g, x, y, day ? mostly_cloudy : mostly_cloudy_n, 128, 128);
-  else if (is("CLOUDY") || is("WINDY"))
-    bitmap_inv(g, x, y, cloudy, 128, 128);
-  else if (is("LIGHT_RAIN_SHOWERS") || is("CHANCE_OF_SHOWERS") || is("SCATTERED_SHOWERS") || is("LIGHT_RAIN"))
-    bitmap_inv(g, x, y, light_rain_showers, 128, 128);
-  else if (is("LIGHT_TO_MODERATE_RAIN") || is("RAIN") || is("MODERATE_TO_HEAVY_RAIN") || is("RAIN_PERIODICALLY_HEAVY"))
-    bitmap_inv(g, x + 14, y + 14, moderate_rain, 50, 50, 2); // TODO: 128x128 icon
-  else if (is("HEAVY_RAIN") || is("RAIN_SHOWERS") || is("HEAVY_RAIN_SHOWERS"))
-    bitmap_inv(g, x + 14, y + 14, heavy_rain, 50, 50, 2); // TODO: 128x128 icon
-  else if (is("THUNDERSTORM") || is("THUNDERSHOWER") || is("LIGHT_THUNDERSTORM_RAIN") ||
-           is("SCATTERED_THUNDERSTORMS") || is("HEAVY_THUNDERSTORM"))
-    bitmap_inv(g, x + 14, y + 14, day ? thunderstorm : thunderstorm_n, 50, 50, 2); // TODO: 128x128 icon
-  else if (strstr(c, "SNOW") || strstr(c, "HAIL")) // TODO: icons for RAIN_AND_SNOW, LIGHT_SNOW*
-    bitmap_inv(g, x, y, cloud_snow, 128, 128);
+    icon = day ? wx_mostly_cloudy : wx_mostly_cloudy_n;
+  else if (is("CLOUDY"))
+    icon = wx_cloudy;
+  else if (is("WINDY"))
+    icon = wx_windy;
+  else if (has("THUNDER"))
+    icon = wx_thunder;
+  else if (has("HAIL"))
+    icon = wx_hail;
+  else if (is("RAIN_AND_SNOW"))
+    icon = wx_rain_snow;
+  else if (has("SNOW"))
+  {
+    if (has("HEAVY") || has("STORM") || has("BLOWING"))
+      icon = wx_heavy_snow;
+    else if (has("LIGHT_SNOW") || has("CHANCE") || has("SCATTERED"))
+      icon = wx_light_snow;
+    else
+      icon = wx_snow;
+  }
+  else if (is("LIGHT_RAIN_SHOWERS") || is("CHANCE_OF_SHOWERS") || is("SCATTERED_SHOWERS"))
+    icon = day ? wx_showers : wx_showers_n;
+  else if (is("LIGHT_RAIN") || is("LIGHT_TO_MODERATE_RAIN"))
+    icon = wx_light_rain;
+  else if (has("HEAVY") || is("WIND_AND_RAIN"))
+    icon = wx_heavy_rain;
+  else if (has("RAIN") || has("SHOWERS"))
+    icon = wx_rain;
+
+  if (icon)
+    bitmap_inv(g, x, y, icon, 128, 128);
   else
   {
     // Unknown type: show a framed placeholder with the type name.
@@ -343,14 +374,14 @@ static void draw_now(Adafruit_GFX &g, const UiData &d)
   char buf[24];
   fmt_int(buf, sizeof(buf), d.temp, false);
   const int capTop = y0 + 30;    // top of the digits
-  const int base = capTop + 102; // cap height of JBM_Temp is ~102 px
+  const int base = capTop + cap_h(F_TEMP);
   const int textRight = PX + PW - 44;
   text_r(g, F_TEMP, textRight, base, buf);
   ring(g, textRight + 22, capTop + 13, 13, 6);
 
   // "Feels like": half the size of the temperature, same right edge.
   const int fBase = y0 + 214;
-  const int fTop = fBase - 51; // cap height of JBM_Feels is ~51 px
+  const int fTop = fBase - cap_h(F_FEELS);
   fmt_1(buf, sizeof(buf), d.feels, false);
   int fx = text_r(g, F_FEELS, textRight, fBase, buf);
   ring(g, textRight + 14, fTop + 7, 7, 3);

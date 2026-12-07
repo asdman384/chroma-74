@@ -24,7 +24,7 @@ The device is a battery-powered weather and air-quality display.
 
 ```sh
 ~/.platformio/penv/Scripts/pio.exe run          # build
-sh tools/preview/preview.sh <python>            # render the screen layout to PNG on the host
+python tools/preview/preview.py                  # render the screen layout to PNG on the host
 ```
 
 - Claude can build the firmware to make sure that it compiles.
@@ -88,26 +88,33 @@ All y positions are constants at the top of `ui.cpp`.
 ## Constraints
 
 - **Battery life is important.** Keep the awake time and the WiFi-on time to a minimum. For each change, think about the power consumption.
-- **Partition table is `huge_app.csv`** (3 MB application, no OTA). Flash use is approximately 39% (1 241 219 of 3 145 728 bytes). Examine the flash usage after each build.
+- **Partition table is `huge_app.csv`** (3 MB application, no OTA). Flash use is approximately 40% (1 264 289 of 3 145 728 bytes). Examine the flash usage after each build.
 - **The time zone is hard-coded to UTC+1** in `parse_iso_datetime()`. There is no DST correction. This is a known limitation. The forecast hours use `displayDateTime` from the API (local time of the location).
 - **Commit only when the user tells you to.** Do not push without a user instruction.
 
 ## Assets
 
-- `src/images.h`: 1-bit icons in PROGMEM. Include this file only in `ui.cpp` (it defines arrays). Draw them with `bitmap_inv()` in `ui.cpp`.
-  - 128x128: main weather condition icons.
+- `src/weather_icons.h`: weather icons, 128x128, 1 bit. `ui.cpp` draws them in `draw_condition_icon()`.
+  - Generator: `python tools/icons/gen_icons.py` (needs `pillow`). It writes `src/weather_icons.h` and the review sheet `tools/icons/out/sheet.png`.
+  - Do not edit `weather_icons.h` manually. Change the generator and run it again. Then examine the sheet and the host preview.
+  - Style: line icons similar to the Ubuntu (Yaru) symbolic icons. One stroke width (9 px), round caps, a 6 px gap around each front shape. A filled cloud means heavy precipitation.
+  - The generator draws at 4x scale, then reduces the image and applies a 50% threshold.
+  - Icons: clear, partly cloudy, mostly cloudy, showers (each with a night version), cloudy, windy, light rain, rain, heavy rain, thunder, light snow, snow, heavy snow, rain and snow, hail.
+- `src/images.h`: other 1-bit icons in PROGMEM. Include this file only in `ui.cpp` (it defines arrays). Draw them with `bitmap_inv()` in `ui.cpp`.
   - 32x32: humidity, cloud cover, wind, precipitation icons (not used now).
+  - 122x122: `offline` (WiFi error screen).
   - Converter: https://www.e-paper-display.com/imagetoepd.html
-- `src/fonts/JBM_*.h`: Adafruit GFX fonts from JetBrains Mono (SIL OFL 1.1). Include them only in `ui.cpp`.
-  - `JBM_Temp`: 140 px ExtraBold, only `+ , - . / 0-9`, zero without the dot. The degree sign is a ring that `ui.cpp` draws.
-  - `JBM_Feels`: 70 px ExtraBold, same glyphs as `JBM_Temp` (half size) for the feels-like value.
-  - `JBM_Bold36`, `JBM_Bold22`, `JBM_Med18`, `JBM_Reg14`: 0x20-0x7F. Glyph 0x7F is the degree sign (`DEG` in `ui.cpp`).
-  - Generator: `tools/fonts/gen_font.py <ttf_dir> src/fonts` (needs `freetype-py`). The TTF files are in the JetBrains Mono release zip.
+- `src/fonts/UM_*.h`: Adafruit GFX fonts from Ubuntu Mono (Ubuntu Font Licence 1.0). Include them only in `ui.cpp`.
+  - `UM_Temp`: 166 px Bold, only `+ , - . / 0-9`, zero without the dot. The degree sign is a ring that `ui.cpp` draws.
+  - `UM_Feels`: 83 px Bold, same glyphs as `UM_Temp` (half size) for the feels-like value.
+  - `UM_Bold42`, `UM_Bold26`, `UM_Reg21`, `UM_Reg16`: 0x20-0x7F. Glyph 0x7F is the degree sign (`DEG` in `ui.cpp`).
+  - The pixel sizes give the same cap height and advance as the old JetBrains Mono fonts (36, 22, 18, 14 px). `ui.cpp` gets the digit height from the font (`cap_h()`).
+  - Generator: `tools/fonts/gen_font.py <ttf_dir> src/fonts` (needs `freetype-py`). The TTF files are in https://github.com/google/fonts/tree/main/ufl/ubuntumono.
+  - The generator uses the hinted monochrome render. Do not use a threshold on the anti-aliased render: it gives stems of different widths.
 - `src/JetBrainsMono_*.h`: old fonts. They are not used. They can be removed.
-- `res/img/`: source BMP files for the icons.
+- `res/img/`: source BMP files of the old weather icons. They are not used. They can be removed.
 - `src/image800.h` (4.6 MB) and `src/image800r.h` are not used. Do not read these files completely. They can be removed.
 
 ## Known work items
 
-- The 50x50 icons (`moderate_rain`, `heavy_rain`, `thunderstorm`, `thunderstorm_n`) must be removed. Replace them with 128x128 icons. Now `ui.cpp` draws them at 2x scale (100x100).
-- Icons are missing for `RAIN_AND_SNOW`, `LIGHT_SNOW_SHOWERS`, and `LIGHT_SNOW`. Now these conditions use `cloud_snow`.
+- The `offline` icon is not in the style of the weather icons. It can be added to `tools/icons/gen_icons.py`.
